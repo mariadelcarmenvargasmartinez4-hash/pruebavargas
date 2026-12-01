@@ -263,6 +263,21 @@ class _RegisterScreenState extends State<RegisterScreen> {
   // Avisos en tiempo real por intento de superar el límite de caracteres por campo
   final Map<String, String> _avisosLimite = {};
   final Map<String, FocusNode> _focusNodes = {};
+  final Map<String, GlobalKey<FormFieldState<String>>> _fieldKeys = {};
+  final Set<String> _camposInteractuados = {};
+
+  GlobalKey<FormFieldState<String>> _obtenerFieldKey(String key) {
+    return _fieldKeys.putIfAbsent(key, () => GlobalKey<FormFieldState<String>>());
+  }
+
+  void _validarCampoIndividual(String key) {
+    _camposInteractuados.add(key);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _fieldKeys[key]?.currentState?.validate();
+      }
+    });
+  }
 
   // Catálogo dinámico de Colonias cargado exclusivamente desde el endpoint del backend
   List<String> _coloniasDisponibles = [];
@@ -436,12 +451,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
       );
       node.addListener(() {
         if (!node.hasFocus && mounted) {
-          if (limpiarEspaciosExtremos) {
+          if (limpiarEspaciosExtremos && controller.text.isNotEmpty) {
             final limpio = controller.text.trim().replaceAll(RegExp(r' {2,}'), ' ');
             if (controller.text != limpio) {
               controller.text = limpio;
               setState(() {});
             }
+          }
+          if (_camposInteractuados.contains(key)) {
+            _fieldKeys[key]?.currentState?.validate();
           }
         }
       });
@@ -640,16 +658,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
   Future<void> _autollenarPorCodigoPostal(String cp) async {
     final t = cp.trim();
 
-    // Si cambia el código postal, limpiar país, estado, municipio, selección anterior y opciones de colonia
+    // Conservar los datos ya capturados en otros campos; solo actualizar las opciones de colonia del C.P.
     setState(() {
-      _paisController.clear();
-      _estadoController.clear();
-      _municipioController.clear();
       _coloniaSeleccionada = null;
       _coloniaController.clear();
       _coloniasDisponibles = [];
       _serverErrors.remove('codigoPostal');
     });
+    _fieldKeys['colonia']?.currentState?.didChange(null);
 
     if (t.length != 5 || int.tryParse(t) == null) {
       return;
@@ -668,14 +684,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
       if (paisApi.isEmpty || estApi.isEmpty || munApi.isEmpty) {
         setState(() {
-          _paisController.clear();
-          _estadoController.clear();
-          _municipioController.clear();
           _coloniaSeleccionada = null;
           _coloniaController.clear();
           _coloniasDisponibles = [];
-          _serverErrors['codigoPostal'] = 'No se encontraron resultados para el código postal ingresado.';
+          _serverErrors['codigoPostal'] = 'Código postal inválido o no encontrado';
         });
+        _fieldKeys['colonia']?.currentState?.didChange(null);
         return;
       }
 
@@ -688,6 +702,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
         _serverErrors.remove('estado');
         _serverErrors.remove('municipio');
       });
+      if (_camposInteractuados.contains('pais')) _validarCampoIndividual('pais');
+      if (_camposInteractuados.contains('estado')) _validarCampoIndividual('estado');
+      if (_camposInteractuados.contains('municipio')) _validarCampoIndividual('municipio');
 
       // Cargar únicamente las colonias del municipio correspondiente mediante el API (sin seleccionar automáticamente)
       await _cargarColonias(cp: t, municipio: munApi);
@@ -695,32 +712,21 @@ class _RegisterScreenState extends State<RegisterScreen> {
       if (!mounted || _cpController.text.trim() != t) return;
       final msg = ApiClient.parseError(e);
       setState(() {
-        _paisController.clear();
-        _estadoController.clear();
-        _municipioController.clear();
         _coloniaSeleccionada = null;
         _coloniaController.clear();
         _coloniasDisponibles = [];
         _serverErrors['codigoPostal'] = msg;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          backgroundColor: AppTheme.errorColor,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      _fieldKeys['colonia']?.currentState?.didChange(null);
     } catch (_) {
       if (!mounted || _cpController.text.trim() != t) return;
       setState(() {
-        _paisController.clear();
-        _estadoController.clear();
-        _municipioController.clear();
         _coloniaSeleccionada = null;
         _coloniaController.clear();
         _coloniasDisponibles = [];
-        _serverErrors['codigoPostal'] = 'No fue posible consultar el código postal ingresado.';
+        _serverErrors['codigoPostal'] = 'Código postal inválido o sin conexión';
       });
+      _fieldKeys['colonia']?.currentState?.didChange(null);
     }
   }
 
@@ -736,39 +742,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
     'QULO', 'RATA', 'ROBA', 'ROBE', 'ROBO', 'RUIN', 'SENO', 'TETA', 'VACA', 'VAGA', 'VAGO',
     'VAKA', 'VUEI', 'VUEY', 'WUEI', 'WUEY'
   };
-
-  static const Set<String> _preposicionesOmitir = {
-    'DA', 'DAS', 'DE', 'DEL', 'DER', 'DI', 'DIE', 'DD', 'EL', 'LA', 'LOS', 'LAS', 'LE', 'LES', 'MAC', 'MC', 'VAN', 'VON', 'Y'
-  };
-
-  static String _normalizarTexto(String s) {
-    var res = s.trim().toUpperCase();
-    res = res.replaceAll('Á', 'A').replaceAll('É', 'E').replaceAll('Í', 'I').replaceAll('Ó', 'O').replaceAll('Ú', 'U').replaceAll('Ü', 'U');
-    return res;
-  }
-
-  static String _obtenerPalabraSignificativa(String compuesto) {
-    final partes = _normalizarTexto(compuesto).split(RegExp(r'\s+'));
-    for (final p in partes) {
-      if (!_preposicionesOmitir.contains(p) && p.isNotEmpty) {
-        return p;
-      }
-    }
-    return partes.isNotEmpty ? partes.first : '';
-  }
-
-  static String _obtenerNombreParaCurp(String nombreCompleto) {
-    final partes = _normalizarTexto(nombreCompleto).split(RegExp(r'\s+'));
-    final validas = partes.where((p) => !_preposicionesOmitir.contains(p) && p.isNotEmpty).toList();
-    if (validas.isEmpty) return '';
-    if (validas.length > 1) {
-      final primer = validas.first;
-      if (primer == 'MARIA' || primer == 'MA' || primer == 'MA.' || primer == 'JOSE' || primer == 'J' || primer == 'J.') {
-        return validas[1];
-      }
-    }
-    return validas.first;
-  }
 
   bool _abriendoCalendario = false;
 
@@ -810,6 +783,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           _fechaNacimientoController.text = '$y-$m-$d';
         });
         _limpiarErrorServidor('fechaNacimiento');
+        _validarCampoIndividual('fechaNacimiento');
       }
     } finally {
       _abriendoCalendario = false;
@@ -907,166 +881,136 @@ class _RegisterScreenState extends State<RegisterScreen> {
     return null;
   }
 
+  static bool _esFechaSeisDigitosValida(String aammdd) {
+    if (aammdd.length != 6 || int.tryParse(aammdd) == null) return false;
+    final yy = int.parse(aammdd.substring(0, 2));
+    final mm = int.parse(aammdd.substring(2, 4));
+    final dd = int.parse(aammdd.substring(4, 6));
+    if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return false;
+    const diasMes = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if (dd > diasMes[mm]) return false;
+    if (mm == 2 && dd == 29 && (yy % 4 != 0)) return false;
+    return true;
+  }
+
   String? _validarCurp(String? val) {
     if (val == null || val.trim().isEmpty) {
-      return 'El CURP es obligatorio y no debe estar vacío';
+      return 'CURP inválida';
     }
     final curp = val.trim().toUpperCase();
     if (curp.length != 18) {
-      return 'El CURP debe contener exactamente 18 caracteres';
+      return 'CURP inválida';
     }
     if (!RegExp(r'^[A-Z]{4}\d{6}[HM][A-Z]{5}[A-Z0-9]\d$').hasMatch(curp)) {
-      return 'El CURP no cumple con el formato oficial (ej. AAAA000000HAAAAA00)';
+      return 'CURP inválida';
     }
-
+    if (!_esFechaSeisDigitosValida(curp.substring(4, 10))) {
+      return 'CURP inválida';
+    }
     if (_palabrasInconvenientesCurp.contains(curp.substring(0, 4))) {
-      return 'El prefijo del CURP (${curp.substring(0, 4)}) es inválido según RENAPO (la segunda letra debe ser X)';
+      return 'CURP inválida';
     }
-
-    // Clave de entidad federativa RENAPO válida en posiciones 12-13
-    final claveEntidad = curp.substring(11, 13);
-    if (!_clavesEntidadRenapo.contains(claveEntidad)) {
-      return 'La clave de entidad en el CURP ($claveEntidad) no es válida según RENAPO';
+    if (!_clavesEntidadRenapo.contains(curp.substring(11, 13))) {
+      return 'CURP inválida';
     }
-
-    // Validación cruzada con Sexo (posición 11, índice 10)
-    if (_sexo != null && _sexo!.isNotEmpty) {
-      final charSexo = curp[10];
-      final esperadoSexo = (_sexo == 'FEMENINO') ? 'M' : 'H';
-      if (charSexo != esperadoSexo) {
-        return 'La posición 11 del CURP ($charSexo) no coincide con el sexo ($_sexo: $esperadoSexo)';
-      }
-    }
-
-    // Validación cruzada con Fecha de Nacimiento (posiciones 5 a 10)
-    final f = _fechaNacimientoController.text.trim();
-    final partes = f.split('-');
-    if (partes.length == 3 && partes[0].length == 4) {
-      final aammdd = '${partes[0].substring(2)}${partes[1]}${partes[2]}';
-      if (curp.substring(4, 10) != aammdd) {
-        return 'Los dígitos 5-10 del CURP (${curp.substring(4, 10)}) no coinciden con la fecha ($aammdd)';
-      }
-    }
-
-    // Validación cruzada con Apellidos y Nombre según especificación RENAPO
-    final ap = _apellidoPaternoController.text.trim().toUpperCase();
-    final am = _apellidoMaternoController.text.trim().toUpperCase();
-    final nom1 = _nombreController.text.trim().toUpperCase();
-    final nom2 = _segundoNombreController.text.trim().toUpperCase();
-    final nomCompleto = nom2.isNotEmpty ? '$nom1 $nom2' : nom1;
-    if (ap.isNotEmpty && am.isNotEmpty && nomCompleto.isNotEmpty) {
-      final pSig = _obtenerPalabraSignificativa(ap);
-      final mSig = _obtenerPalabraSignificativa(am);
-      final nSig = _obtenerNombreParaCurp(nomCompleto);
-      if (pSig.isNotEmpty && nSig.isNotEmpty) {
-        if (curp[0] != pSig[0] || (mSig.isNotEmpty && curp[2] != mSig[0]) || curp[3] != nSig[0]) {
-          return 'Las iniciales del CURP (${curp.substring(0, 4)}) no coinciden con los apellidos y nombre ingresados';
-        }
-      }
-    }
-
     return null;
   }
 
   String? _validarRfc(String? val) {
     if (val == null || val.trim().isEmpty) {
-      return 'El RFC es obligatorio y no debe estar vacío';
+      return 'RFC inválido';
     }
     final rfc = val.trim().toUpperCase();
     if (rfc.length != 12 && rfc.length != 13) {
-      return 'El RFC debe tener 12 caracteres (persona moral) o 13 caracteres (persona física)';
+      return 'RFC inválido';
     }
     if (rfc.length == 12) {
       if (!RegExp(r'^[A-ZÑ&]{3}\d{6}[A-Z0-9]{3}$').hasMatch(rfc)) {
-        return 'RFC de persona moral inválido (3 letras + 6 dígitos de fecha + 3 homoclave)';
+        return 'RFC inválido';
       }
-      final mes = int.tryParse(rfc.substring(5, 7)) ?? 0;
-      final dia = int.tryParse(rfc.substring(7, 9)) ?? 0;
-      if (mes < 1 || mes > 12 || dia < 1 || dia > 31) {
-        return 'La fecha contenida en el RFC (${rfc.substring(3, 9)}) no es válida';
+      if (!_esFechaSeisDigitosValida(rfc.substring(3, 9))) {
+        return 'RFC inválido';
       }
     } else {
       if (!RegExp(r'^[A-ZÑ&]{4}\d{6}[A-Z0-9]{3}$').hasMatch(rfc)) {
-        return 'RFC de persona física inválido (4 letras + 6 dígitos de fecha + 3 homoclave)';
+        return 'RFC inválido';
       }
-      final mes = int.tryParse(rfc.substring(6, 8)) ?? 0;
-      final dia = int.tryParse(rfc.substring(8, 10)) ?? 0;
-      if (mes < 1 || mes > 12 || dia < 1 || dia > 31) {
-        return 'La fecha contenida en el RFC (${rfc.substring(4, 10)}) no es válida';
-      }
-      // Validación cruzada con CURP (para persona física de 13 caracteres)
-      if (_curpController.text.trim().length >= 10) {
-        final prefijoCurp = _curpController.text.trim().toUpperCase().substring(0, 10);
-        final prefijoRfc = rfc.substring(0, 10);
-        if (prefijoRfc != prefijoCurp) {
-          return 'Los primeros 10 caracteres del RFC ($prefijoRfc) deben coincidir con el CURP ($prefijoCurp)';
-        }
+      if (!_esFechaSeisDigitosValida(rfc.substring(4, 10))) {
+        return 'RFC inválido';
       }
     }
-
     return null;
   }
 
   String? _validarCorreo(String? val) {
     if (val == null || val.trim().isEmpty) {
-      return 'El correo electrónico es obligatorio y no debe estar vacío';
+      return 'Correo electrónico inválido';
     }
     final email = val.trim();
     if (email.length > 100) {
-      return 'El correo electrónico no puede exceder 100 caracteres';
+      return 'Correo electrónico inválido';
     }
     if (!RegExp(r'^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$').hasMatch(email)) {
-      return 'El formato de correo electrónico es inválido';
+      return 'Correo electrónico inválido';
     }
     return null;
   }
 
   String? _validarTelefono(String? val) {
     if (val == null || val.trim().isEmpty) {
-      return 'El teléfono móvil es obligatorio y no debe estar vacío';
+      return 'El teléfono debe contener exactamente 10 dígitos';
     }
     final tel = val.trim();
     if (!RegExp(r'^\d{10}$').hasMatch(tel)) {
-      return 'El teléfono móvil solo acepta 10 dígitos numéricos (sin guiones ni espacios)';
+      return 'El teléfono debe contener exactamente 10 dígitos';
     }
     return null;
   }
 
   String? _validarPassword(String? val) {
     if (val == null || val.isEmpty) {
-      return 'La contraseña es obligatoria y no debe estar vacía';
-    }
-    if (val.length < 8 || val.length > 50) {
-      return 'La contraseña debe tener entre 8 y 50 caracteres';
+      return 'Ingrese una contraseña';
     }
     if (val.contains(' ')) {
-      return 'La contraseña no puede contener espacios en blanco';
+      return 'La contraseña no debe contener espacios en blanco';
     }
-    if (!RegExp(r'^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z\d\s]).{8,50}$').hasMatch(val)) {
-      return 'Debe contener al menos 1 mayúscula, 1 minúscula, 1 número y 1 carácter especial';
+    if (val.length < 8) {
+      return 'Falta cumplir longitud mínima de 8 caracteres';
+    }
+    if (val.length > 50) {
+      return 'La contraseña no debe exceder 50 caracteres';
+    }
+    if (!RegExp(r'[A-Z]').hasMatch(val)) {
+      return 'Falta incluir al menos una letra mayúscula (A-Z)';
+    }
+    if (!RegExp(r'[a-z]').hasMatch(val)) {
+      return 'Falta incluir al menos una letra minúscula (a-z)';
+    }
+    if (!RegExp(r'\d').hasMatch(val)) {
+      return 'Falta incluir al menos un número (0-9)';
+    }
+    if (!RegExp(r'[^A-Za-z\d\s]').hasMatch(val)) {
+      return 'Falta incluir al menos un carácter especial (@, #, \$, etc.)';
     }
     return null;
   }
 
   String? _validarIngreso(String? val) {
     if (val == null || val.trim().isEmpty) {
-      return 'El ingreso mensual es obligatorio';
+      return 'El salario seleccionado no es válido';
     }
-    if (val.contains('\t')) {
-      return 'El ingreso mensual no permite tabulaciones';
-    }
-    if (val.startsWith(' ') || val.endsWith(' ')) {
-      return 'El ingreso mensual no permite espacios al inicio ni al final';
+    if (val.contains('\t') || val.startsWith(' ') || val.endsWith(' ')) {
+      return 'El salario introducido no es válido';
     }
     final parsed = double.tryParse(val.trim());
     if (parsed == null || parsed <= 0) {
-      return 'El ingreso mensual debe ser mayor a cero';
+      return 'El salario introducido no es válido';
     }
     if (!RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(val.trim())) {
-      return 'Máximo 2 decimales permitidos (ej. 25000.00)';
+      return 'El salario introducido no es válido';
     }
     if (parsed > 9999999999.99) {
-      return 'El ingreso mensual excede el límite máximo permitido';
+      return 'El salario excede el límite máximo permitido';
     }
     return null;
   }
@@ -1164,11 +1108,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
   String? _vTelAlt(String? v) {
     final t = v ?? '';
     if (t.isEmpty) return null;
-    if (!RegExp(r'^\d+$').hasMatch(t)) {
-      return 'El teléfono opcional solo permite números';
-    }
-    if (t.length != 10) {
-      return 'Debe ingresar exactamente 10 dígitos numéricos (capturados: ${t.length})';
+    if (!RegExp(r'^\d{10}$').hasMatch(t)) {
+      return 'El teléfono debe contener exactamente 10 dígitos';
     }
     return null;
   }
@@ -1238,7 +1179,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     // Limpiar errores del servidor previos
     setState(() => _serverErrors = {});
 
-    if (!_formKey.currentState!.validate()) return;
+    if (!_isFormularioValido) return;
 
     final authProvider = context.read<AuthProvider>();
     final coloniaFinal = (_coloniaSeleccionada ?? _coloniaController.text).trim();
@@ -1525,8 +1466,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             children: [
                               Expanded(
                                 child: DropdownButtonFormField<String>(
+                                  key: _obtenerFieldKey('sexo'),
                                   value: _sexo,
-                                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                                  autovalidateMode: AutovalidateMode.disabled,
                                   isExpanded: true,
                                   decoration: InputDecoration(
                                     labelText: 'Sexo *',
@@ -1542,6 +1484,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                   onChanged: (v) {
                                     setState(() => _sexo = v);
                                     _limpiarErrorServidor('sexo');
+                                    _validarCampoIndividual('sexo');
                                   },
                                   validator: (v) =>
                                       (v == null || v.isEmpty) ? 'Seleccione el sexo' : null,
@@ -1550,11 +1493,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               const SizedBox(width: 12),
                               Expanded(
                                 child: DropdownButtonFormField<String>(
+                                  key: _obtenerFieldKey('estadoCivil'),
                                   value: _estadosCivilesCatalogo.any((item) =>
                                           (item['descripcion'] ?? item['codigo']).toString() == _estadoCivil)
                                       ? _estadoCivil
                                       : null,
-                                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                                  autovalidateMode: AutovalidateMode.disabled,
                                   isExpanded: true,
                                   decoration: InputDecoration(
                                     labelText: 'Estado Civil *',
@@ -1574,6 +1518,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                   onChanged: (v) {
                                     setState(() => _estadoCivil = v);
                                     _limpiarErrorServidor('estadoCivil');
+                                    _validarCampoIndividual('estadoCivil');
                                   },
                                   validator: (v) =>
                                       (v == null || v.isEmpty) ? 'Seleccione su estado civil' : null,
@@ -1686,8 +1631,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             children: [
                               Expanded(
                                 child: DropdownButtonFormField<String>(
+                                  key: _obtenerFieldKey('ocupacion'),
                                   value: _ocupacionSeleccionada,
-                                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                                  autovalidateMode: AutovalidateMode.disabled,
                                   decoration: InputDecoration(
                                     labelText: 'Ocupación *',
                                     prefixIcon: const Icon(Icons.work_outline, size: 22),
@@ -1716,6 +1662,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                   onChanged: (v) {
                                     setState(() => _ocupacionSeleccionada = v);
                                     _limpiarErrorServidor('ocupacion');
+                                    _validarCampoIndividual('ocupacion');
                                   },
                                   validator: (v) =>
                                       (v == null || v.isEmpty) ? 'Seleccione su ocupación' : null,
@@ -1724,8 +1671,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               const SizedBox(width: 12),
                               Expanded(
                                 child: DropdownButtonFormField<String>(
+                                  key: _obtenerFieldKey('ingresoMensual'),
                                   value: _rangoIngresoSeleccionado,
-                                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                                  autovalidateMode: AutovalidateMode.disabled,
                                   decoration: InputDecoration(
                                     labelText: 'Rango de Ingreso *',
                                     prefixIcon: const Icon(Icons.attach_money, size: 22),
@@ -1769,9 +1717,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                       _ingresoController.text = (rango['monto'] ?? '').toString();
                                     });
                                     _limpiarErrorServidor('ingresoMensual');
+                                    _validarCampoIndividual('ingresoMensual');
                                   },
-                                  validator: (v) =>
-                                      (v == null || v.isEmpty) ? 'Seleccione su rango de ingreso' : null,
+                                  validator: (v) => (v == null ||
+                                          v.isEmpty ||
+                                          _validarIngreso(_ingresoController.text) != null)
+                                      ? 'El salario seleccionado no es válido'
+                                      : null,
                                 ),
                               ),
                             ],
@@ -1798,8 +1750,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               const SizedBox(width: 12),
                               Expanded(
                                 child: DropdownButtonFormField<String>(
+                                  key: _obtenerFieldKey('tipoCuenta'),
                                   value: _tipoCuenta,
-                                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                                  autovalidateMode: AutovalidateMode.disabled,
                                   decoration: const InputDecoration(
                                     labelText: 'Tipo de Cuenta *',
                                     prefixIcon: Icon(Icons.account_balance_outlined, size: 22),
@@ -1813,7 +1766,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                     DropdownMenuItem(value: 'NOMINA', child: Text('Nómina')),
                                     DropdownMenuItem(value: 'CHEQUES', child: Text('Cheques')),
                                   ],
-                                  onChanged: (v) => setState(() => _tipoCuenta = v),
+                                  onChanged: (v) {
+                                    setState(() => _tipoCuenta = v);
+                                    _validarCampoIndividual('tipoCuenta');
+                                  },
                                   validator: (v) =>
                                       (v == null || v.isEmpty) ? 'Seleccione un tipo de cuenta' : null,
                                 ),
@@ -1907,13 +1863,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               const SizedBox(width: 12),
                               Expanded(
                                 child: DropdownButtonFormField<String>(
-                                  key: ValueKey(
-                                    'colonia_${_cpController.text.trim()}_${_coloniasDisponibles.length}',
-                                  ),
+                                  key: _obtenerFieldKey('colonia'),
                                   value: _coloniasDisponibles.contains(_coloniaSeleccionada)
                                       ? _coloniaSeleccionada
                                       : null,
-                                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                                  autovalidateMode: AutovalidateMode.disabled,
                                   isExpanded: true,
                                   decoration: InputDecoration(
                                     labelText: 'Colonia *',
@@ -1960,6 +1914,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                       _coloniaController.text = val ?? '';
                                     });
                                     _limpiarErrorServidor('colonia');
+                                    _validarCampoIndividual('colonia');
                                   },
                                   validator: (val) => _vColonia(val ?? _coloniaController.text),
                                 ),
@@ -2093,16 +2048,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               ),
                             ],
                           ),
-                        if (!(_paso < _totalPasos - 1 ? _pasoValido(_paso) : formHabilitado) &&
-                            authProvider.status != AuthStatus.loading) ...[
-                          const SizedBox(height: 8),
-                          const Center(
-                            child: Text(
-                              'Completa todos los campos obligatorios sin errores para continuar',
-                              style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
-                            ),
-                          ),
-                        ],
                         const SizedBox(height: 12),
                         TextButton(
                           onPressed: _confirmarRegresarInicio,
@@ -2168,8 +2113,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   void _avanzarPaso() {
     _normalizarEspaciosEnControladores();
-    if (!(_formKey.currentState?.validate() ?? false) || !_pasoValido(_paso)) {
-      setState(() {});
+    if (!_pasoValido(_paso)) {
       return;
     }
     if (_paso < _totalPasos - 1) {
@@ -2432,9 +2376,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
       mainAxisSize: MainAxisSize.min,
       children: [
         TextFormField(
+          key: _obtenerFieldKey(errorKey),
           controller: controller,
           focusNode: focusNode,
-          autovalidateMode: AutovalidateMode.onUserInteraction,
+          autovalidateMode: AutovalidateMode.disabled,
           inputFormatters: formatters,
           textCapitalization: textCapitalization,
           readOnly: readOnly,
@@ -2452,6 +2397,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               _limpiarErrorServidor(altErrorKey);
             }
             if (onChanged != null) onChanged(val);
+            _validarCampoIndividual(errorKey);
             setState(() {});
           },
           decoration: InputDecoration(
