@@ -2009,49 +2009,73 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             text: 'Continuar a Identidad →',
                             onPressed: _pasoValido(0) ? _avanzarPaso : null,
                           )
-                        else if (_paso == 1)
-                          Row(
-                            children: [
-                              OutlinedButton(
-                                onPressed: _retrocederPaso,
-                                style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(92, 50),
-                                ),
-                                child: const Text('Atrás'),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: CustomButton(
-                                  text: 'Continuar a Domicilio →',
-                                  onPressed: _pasoValido(1) ? _avanzarPaso : null,
-                                ),
-                              ),
-                            ],
-                          )
                         else
-                          Row(
-                            children: [
-                              OutlinedButton(
-                                onPressed: authProvider.status == AuthStatus.loading ? null : _retrocederPaso,
+                          LayoutBuilder(
+                            builder: (context, constraints) {
+                              final botonAtras = OutlinedButton(
+                                onPressed: (_paso == 2 && authProvider.status == AuthStatus.loading)
+                                    ? null
+                                    : _retrocederPaso,
                                 style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(92, 50),
+                                  foregroundColor: AppTheme.primaryColor,
+                                  minimumSize: const Size(76, 50),
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                                  side: BorderSide(color: Colors.grey.shade400, width: 1.2),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  textStyle: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
-                                child: const Text('Atrás'),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: CustomButton(
-                                  text: 'Crear Mi Cuenta Bancaria',
-                                  isLoading: authProvider.status == AuthStatus.loading,
-                                  onPressed: formHabilitado ? _submitRegistro : null,
+                                child: const FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text('Atrás', maxLines: 1),
                                 ),
-                              ),
-                            ],
+                              );
+
+                              final botonPrincipal = _paso == 1
+                                  ? CustomButton(
+                                      text: 'Continuar a Domicilio →',
+                                      onPressed: _pasoValido(1) ? _avanzarPaso : null,
+                                    )
+                                  : CustomButton(
+                                      text: 'Crear Mi Cuenta Bancaria',
+                                      isLoading: authProvider.status == AuthStatus.loading,
+                                      onPressed: formHabilitado ? _submitRegistro : null,
+                                    );
+
+                              if (constraints.maxWidth < 260) {
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    botonPrincipal,
+                                    const SizedBox(height: 10),
+                                    botonAtras,
+                                  ],
+                                );
+                              }
+
+                              return Row(
+                                children: [
+                                  botonAtras,
+                                  const SizedBox(width: 10),
+                                  Expanded(child: botonPrincipal),
+                                ],
+                              );
+                            },
                           ),
                         const SizedBox(height: 12),
                         TextButton(
                           onPressed: _confirmarRegresarInicio,
-                          child: const Text('¿Ya tienes cuenta? Regresar al inicio'),
+                          child: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              '¿Ya tienes cuenta? Regresar al inicio',
+                              maxLines: 1,
+                            ),
+                          ),
                         ),
                       ],
                     ),
