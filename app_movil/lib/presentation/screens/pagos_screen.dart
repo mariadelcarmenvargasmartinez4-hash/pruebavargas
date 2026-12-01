@@ -12,13 +12,13 @@ import '../widgets/confirmation_dialog.dart';
 import '../widgets/custom_button.dart';
 import '../widgets/custom_text_field.dart';
 
-/// Permite exclusivamente letras (A-Z, a-z) y números (0-9), sin espacios ni símbolos,
-/// notificando cuando el usuario intenta escribir caracteres no permitidos.
-class _SoloAlfanumericoReferenciaFormatter extends TextInputFormatter {
+/// Permite exclusivamente números del 0 al 9, sin letras, espacios en blanco ni caracteres especiales,
+/// validando en tiempo real y notificando si el usuario intenta introducir caracteres no permitidos.
+class _SoloDigitosReferenciaFormatter extends TextInputFormatter {
   final VoidCallback onCaracterNoPermitido;
   final VoidCallback onCaracterValido;
 
-  _SoloAlfanumericoReferenciaFormatter({
+  _SoloDigitosReferenciaFormatter({
     required this.onCaracterNoPermitido,
     required this.onCaracterValido,
   });
@@ -29,7 +29,7 @@ class _SoloAlfanumericoReferenciaFormatter extends TextInputFormatter {
     TextEditingValue newValue,
   ) {
     final raw = newValue.text;
-    final tieneInvalidos = RegExp(r'[^A-Za-z0-9]').hasMatch(raw);
+    final tieneInvalidos = RegExp(r'[^0-9]').hasMatch(raw);
 
     if (!tieneInvalidos) {
       if (raw != oldValue.text) {
@@ -47,7 +47,7 @@ class _SoloAlfanumericoReferenciaFormatter extends TextInputFormatter {
     final cursor = newValue.selection.end.clamp(0, raw.length);
     final buffer = StringBuffer();
     int nuevoCursor = 0;
-    final regPermitido = RegExp(r'[A-Za-z0-9]');
+    final regPermitido = RegExp(r'[0-9]');
 
     for (int i = 0; i < raw.length; i++) {
       final ch = raw[i];
@@ -97,11 +97,11 @@ class _PagosScreenState extends State<PagosScreen> {
   }
 
   String? _validarReferencia(String? val) {
-    if (val == null || val.trim().isEmpty) {
-      return 'La referencia es obligatoria';
+    if (val == null || val.isEmpty) {
+      return 'La referencia de contrato es obligatoria';
     }
-    if (!RegExp(r'^[A-Za-z0-9]+$').hasMatch(val.trim())) {
-      return 'Solo se permiten letras (A-Z, a-z) y números (0-9), sin espacios ni símbolos';
+    if (!RegExp(r'^[0-9]+$').hasMatch(val)) {
+      return 'Solo se permiten números del 0 al 9 (sin letras, espacios ni caracteres especiales)';
     }
     return null;
   }
@@ -503,11 +503,11 @@ class _PagosScreenState extends State<PagosScreen> {
     setState(() => _errorProductoSeleccion = null);
     if (!_formKey.currentState!.validate()) return;
 
-    final refActual = _referenciaController.text.trim();
-    if (refActual.isEmpty || !RegExp(r'^[A-Za-z0-9]+$').hasMatch(refActual)) {
+    final refActual = _referenciaController.text;
+    if (refActual.isEmpty || !RegExp(r'^[0-9]+$').hasMatch(refActual)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Debe ingresar una referencia válida (solo letras y números, sin espacios ni símbolos).'),
+          content: Text('Debe ingresar una referencia de contrato válida (solo números del 0 al 9, sin espacios ni símbolos).'),
           backgroundColor: AppTheme.errorColor,
         ),
       );
@@ -813,17 +813,17 @@ class _PagosScreenState extends State<PagosScreen> {
                                   CustomTextField(
                                     controller: _referenciaController,
                                     label: 'Referencia / Contrato',
-                                    hint: 'Número de servicio o contrato (solo letras y números)',
+                                    hint: 'Número de servicio o contrato (solo números 0-9)',
                                     prefixIcon: Icons.tag,
-                                    keyboardType: TextInputType.text,
+                                    keyboardType: TextInputType.number,
                                     autovalidateMode: AutovalidateMode.onUserInteraction,
                                     inputFormatters: [
-                                      _SoloAlfanumericoReferenciaFormatter(
+                                      _SoloDigitosReferenciaFormatter(
                                         onCaracterNoPermitido: () {
                                           if (mounted && _avisoReferenciaNoPermitida == null) {
                                             setState(() {
                                               _avisoReferenciaNoPermitida =
-                                                  'Carácter no permitido: la referencia solo acepta letras (A-Z, a-z) y números (0-9), sin espacios ni símbolos.';
+                                                  'Carácter no permitido: solo se aceptan números del 0 al 9 (sin letras, espacios ni caracteres especiales).';
                                             });
                                           }
                                         },
