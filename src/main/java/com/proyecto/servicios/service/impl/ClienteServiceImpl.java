@@ -72,7 +72,7 @@ public class ClienteServiceImpl implements ClienteService {
     private final EntidadFederativaService entidadFederativaService;
     private final MetricasTextoUtil metricasTextoUtil;
 
-    @Value("${banco.cuenta.saldo-inicial-default:500.00}")
+    @Value("${banco.cuenta.saldo-inicial-default:0.00}")
     private BigDecimal saldoInicialPorDefecto;
 
     public ClienteServiceImpl(ClienteRepository clienteRepository,
@@ -114,8 +114,11 @@ public class ClienteServiceImpl implements ClienteService {
                 () -> new ReglaNegocioException("La nacionalidad '" + dto.getNacionalidad() + "' no es válida o no está activa en el catálogo"));
         DeclarativeAssertUtil.asegurar(estadoCivilService.esValidoYActivo(dto.getEstadoCivil()),
                 () -> new ReglaNegocioException("El estado civil '" + dto.getEstadoCivil() + "' no es válido o no está activo en el catálogo"));
-        DeclarativeAssertUtil.asegurar(entidadFederativaService.esValidoYActivo(dto.getEntidadNacimiento()),
-                () -> new ReglaNegocioException("La entidad federativa de nacimiento '" + dto.getEntidadNacimiento() + "' no es válida o no está activa en el catálogo"));
+        Optional.ofNullable(dto.getEntidadNacimiento())
+                .map(String::trim)
+                .filter(Predicate.not(String::isBlank))
+                .ifPresent(ent -> DeclarativeAssertUtil.asegurar(entidadFederativaService.esValidoYActivo(ent),
+                        () -> new ReglaNegocioException("La entidad federativa de nacimiento '" + ent + "' no es válida o no está activa en el catálogo")));
 
         String curp = dto.getCurp().trim().toUpperCase();
         DeclarativeAssertUtil.prohibir(clienteRepository.existsByCurp(curp),
@@ -132,10 +135,8 @@ public class ClienteServiceImpl implements ClienteService {
         // 3. Registro de métricas de texto
         registrarMetricasTexto(curp, rfc);
 
-        // 4. Saldo inicial
-        BigDecimal saldoInicial = Optional.ofNullable(dto.getSaldoInicial())
-                .filter(saldo -> saldo.compareTo(BigDecimal.ZERO) >= 0)
-                .orElseGet(() -> Optional.ofNullable(saldoInicialPorDefecto).orElse(new BigDecimal("500.00")));
+        // 4. Saldo inicial fijo en $0.00 para toda cuenta nueva
+        BigDecimal saldoInicial = new BigDecimal("0.00");
 
         // 5. Persistencia de ClienteEntity
         ClienteEntity cliente = construirClienteEntity(dto, curp, rfc, correo);
@@ -399,7 +400,11 @@ public class ClienteServiceImpl implements ClienteService {
                 .apellidoPaterno(dto.getApellidoPaterno().trim())
                 .apellidoMaterno(dto.getApellidoMaterno().trim())
                 .fechaNacimiento(dto.getFechaNacimiento())
-                .entidadNacimiento(dto.getEntidadNacimiento().trim().toUpperCase())
+                .entidadNacimiento(Optional.ofNullable(dto.getEntidadNacimiento())
+                        .map(String::trim)
+                        .filter(Predicate.not(String::isBlank))
+                        .map(String::toUpperCase)
+                        .orElseGet(() -> curp.substring(11, 13)))
                 .curp(curp)
                 .rfc(rfc)
                 .sexo(dto.getSexo().trim().toUpperCase())

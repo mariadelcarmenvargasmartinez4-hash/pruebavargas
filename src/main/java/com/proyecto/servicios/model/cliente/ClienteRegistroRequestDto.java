@@ -51,9 +51,8 @@ public class ClienteRegistroRequestDto {
     @Schema(description = "Fecha de nacimiento (AAAA-MM-DD)", example = "1990-05-15")
     private LocalDate fechaNacimiento;
 
-    @NotBlank(message = "La entidad federativa de nacimiento es obligatoria y no debe estar vacía")
     @Size(max = 50, message = "La entidad federativa de nacimiento no puede exceder 50 caracteres")
-    @Schema(description = "Entidad federativa de nacimiento del cliente (clave RENAPO o descripción)", example = "DF")
+    @Schema(description = "Entidad federativa de nacimiento del cliente (opcional; se obtiene del CURP si se omite)", example = "DF")
     private String entidadNacimiento;
 
     @NotBlank(message = "El CURP es obligatorio y no debe estar vacío")
@@ -63,9 +62,9 @@ public class ClienteRegistroRequestDto {
     private String curp;
 
     @NotBlank(message = "El RFC es obligatorio y no debe estar vacío")
-    @Pattern(regexp = "^(?i)[A-ZÑ&]{4}\\d{6}[A-Z0-9]{2,3}$", message = "El RFC no cumple con el formato oficial de 12 o 13 caracteres (ejemplo: AAAA000000AAA)")
+    @Pattern(regexp = "^(?i)(?:[A-ZÑ&]{3}|[A-ZÑ&]{4})\\d{6}[A-Z0-9]{3}$", message = "El RFC no cumple con el formato oficial de 12 caracteres (persona moral) o 13 caracteres (persona física)")
     @Size(min = 12, max = 13, message = "El RFC debe tener exactamente 12 o 13 caracteres")
-    @Schema(description = "RFC de persona física (12 o 13 caracteres)", example = "PELJ9005151A2")
+    @Schema(description = "RFC de persona moral (12 caracteres) o persona física (13 caracteres)", example = "PELJ9005151A2")
     private String rfc;
 
     @NotBlank(message = "El sexo es obligatorio y no debe estar vacío")

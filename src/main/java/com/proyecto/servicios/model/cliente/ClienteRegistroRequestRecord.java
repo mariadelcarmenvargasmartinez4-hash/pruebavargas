@@ -126,11 +126,10 @@ public record ClienteRegistroRequestRecord(
         // CURP y RFC formatos oficiales
         DeclarativeAssertUtil.asegurar(curp != null && curp.trim().matches("^(?i)[A-Z]{4}\\d{6}[HM][A-Z]{5}[A-Z0-9]\\d$"),
                 "El CURP no cumple con el formato oficial de 18 caracteres (ejemplo: AAAA000000HAAAAA00)");
-        DeclarativeAssertUtil.asegurar(rfc != null && rfc.trim().matches("^(?i)[A-ZÑ&]{4}\\d{6}[A-Z0-9]{2,3}$"),
-                "El RFC no cumple con el formato oficial de 12 o 13 caracteres (ejemplo: AAAA000000AAA)");
+        DeclarativeAssertUtil.asegurar(rfc != null && rfc.trim().matches("^(?i)(?:[A-ZÑ&]{3}|[A-ZÑ&]{4})\\d{6}[A-Z0-9]{3}$"),
+                "El RFC no cumple con el formato oficial de 12 caracteres (persona moral) o 13 caracteres (persona física)");
 
         // Catálogos
-        DeclarativeAssertUtil.asegurar(entidadNacimiento != null && !entidadNacimiento.isBlank(), "La entidad federativa de nacimiento es obligatoria y no debe estar vacía");
         DeclarativeAssertUtil.asegurar(sexo != null && !sexo.isBlank(), "El sexo es obligatorio y no debe estar vacío");
         DeclarativeAssertUtil.asegurar(nacionalidad != null && !nacionalidad.isBlank(), "La nacionalidad es obligatoria y no debe estar vacía");
         DeclarativeAssertUtil.asegurar(estadoCivil != null && !estadoCivil.isBlank(), "El estado civil es obligatorio y no debe estar vacío");
@@ -191,7 +190,11 @@ public record ClienteRegistroRequestRecord(
         apellidoMaterno = apellidoMaterno.trim();
         curp = curp.trim().toUpperCase();
         rfc = rfc.trim().toUpperCase();
-        entidadNacimiento = entidadNacimiento.trim().toUpperCase();
+        entidadNacimiento = Optional.ofNullable(entidadNacimiento)
+                .map(String::trim)
+                .filter(s -> !s.isBlank())
+                .map(String::toUpperCase)
+                .orElse(curp.substring(11, 13));
         sexo = sexo.trim().toUpperCase();
         nacionalidad = nacionalidad.trim().toUpperCase();
         estadoCivil = estadoCivil.trim().toUpperCase();
