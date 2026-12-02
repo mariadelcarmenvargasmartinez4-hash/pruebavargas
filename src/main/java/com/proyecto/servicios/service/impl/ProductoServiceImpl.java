@@ -1,5 +1,7 @@
 package com.proyecto.servicios.service.impl;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.proyecto.servicios.client.GestoPagoAuthClient;
 import com.proyecto.servicios.client.GestoPagoProductClient;
 import com.proyecto.servicios.entity.gestopago.GestoPagoToken;
@@ -25,6 +27,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.io.InputStream;
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.List;
@@ -63,6 +66,12 @@ public class ProductoServiceImpl implements ProductoService {
 
     @Value("${gestopago.auth.password:12345678}")
     private String password;
+
+    @Value("${productos.mongo.timeout-ms:12000}")
+    private long mongoTimeoutMs = 12000L;
+
+    @Value("${productos.catalogo.respaldo-classpath-habilitado:true}")
+    private boolean respaldoClasspathHabilitado;
 
     public ProductoServiceImpl(GestoPagoProductClient gestoPagoProductClient,
                                ProductoXmlParser productoXmlParser,
@@ -181,7 +190,7 @@ public class ProductoServiceImpl implements ProductoService {
         log.info("Consultando catalogo de productos de GestoPago");
         ProductoResponseDto responseDto = new ProductoResponseDto();
 
-        if (System.currentTimeMillis() < mongoNoDisponibleHastaMs && !cacheProductosReales.isEmpty()) {
+        if (!cacheProductosReales.isEmpty()) {
             asignarRespuesta(responseDto, RespuestaCatalogoEnum.EXITO);
             responseDto.setProductos(cacheProductosReales);
             return responseDto;
@@ -202,12 +211,25 @@ public class ProductoServiceImpl implements ProductoService {
                     })
                     .orElseGet(() -> {
                         log.info("Coleccion de MongoDB vacia. Ejecutando sincronizacion directa con GestoPago");
-                        return sincronizarProductosDesdeServicio();
+                        ProductoResponseDto sincronizado = sincronizarProductosDesdeServicio();
+                        if (sincronizado != null && sincronizado.getProductos() != null && !sincronizado.getProductos().isEmpty()) {
+                            return sincronizado;
+                        }
+                        List<ProductoItemDto> respaldoClasspath = cargarRespaldoRealClasspath();
+                        if (!respaldoClasspath.isEmpty()) {
+                            actualizarCacheReal(respaldoClasspath);
+                            CompletableFuture.runAsync(() -> guardarEnMongoTolerante(respaldoClasspath));
+                            ProductoResponseDto dtoRespaldo = new ProductoResponseDto();
+                            asignarRespuesta(dtoRespaldo, RespuestaCatalogoEnum.EXITO);
+                            dtoRespaldo.setProductos(respaldoClasspath);
+                            return dtoRespaldo;
+                        }
+                        return sincronizado;
                     });
 
         } catch (Exception e) {
-            mongoNoDisponibleHastaMs = System.currentTimeMillis() + 300_000L;
-            log.warn("MongoDB no disponible temporalmente ({}). Consultando catálogo real directamente desde GestoPago...", e.getMessage());
+            mongoNoDisponibleHastaMs = System.currentTimeMillis() + 30_000L;
+            log.warn("MongoDB no disponible temporalmente ({}). Consultando catálogo real...", e.toString());
             if (!cacheProductosReales.isEmpty()) {
                 asignarRespuesta(responseDto, RespuestaCatalogoEnum.EXITO);
                 responseDto.setProductos(cacheProductosReales);
@@ -216,6 +238,13 @@ public class ProductoServiceImpl implements ProductoService {
             ProductoResponseDto respaldoReal = sincronizarProductosDesdeServicio();
             if (respaldoReal != null && respaldoReal.getProductos() != null && !respaldoReal.getProductos().isEmpty()) {
                 return respaldoReal;
+            }
+            List<ProductoItemDto> respaldoClasspath = cargarRespaldoRealClasspath();
+            if (!respaldoClasspath.isEmpty()) {
+                actualizarCacheReal(respaldoClasspath);
+                asignarRespuesta(responseDto, RespuestaCatalogoEnum.EXITO);
+                responseDto.setProductos(respaldoClasspath);
+                return responseDto;
             }
             asignarRespuesta(responseDto, RespuestaCatalogoEnum.ERROR_INTERNO);
             return responseDto;
@@ -241,8 +270,29 @@ public class ProductoServiceImpl implements ProductoService {
         if (System.currentTimeMillis() < mongoNoDisponibleHastaMs) {
             throw new IllegalStateException("Enfriamiento temporal de conexión a MongoDB activo");
         }
+        long timeoutEfectivo = mongoTimeoutMs > 0 ? mongoTimeoutMs : 12000L;
         return CompletableFuture.supplyAsync(productoMongoRepository::findAll)
-                .get(2000, TimeUnit.MILLISECONDS);
+                .get(timeoutEfectivo, TimeUnit.MILLISECONDS);
+    }
+
+    private List<ProductoItemDto> cargarRespaldoRealClasspath() {
+        if (!respaldoClasspathHabilitado) {
+            return Collections.emptyList();
+        }
+        try (InputStream is = getClass().getClassLoader().getResourceAsStream("catalogos/cat_productos_gestopago.json")) {
+            if (is == null) {
+                return Collections.emptyList();
+            }
+            ObjectMapper mapper = new ObjectMapper();
+            List<ProductoItemDto> items = mapper.readValue(is, new TypeReference<List<ProductoItemDto>>() {});
+            if (items != null && !items.isEmpty()) {
+                log.info("Catálogo real de GestoPago cargado desde respaldo embebido: {} productos disponibles", items.size());
+                return items;
+            }
+        } catch (Exception ex) {
+            log.warn("No fue posible leer respaldo embebido de catálogo GestoPago: {}", ex.getMessage());
+        }
+        return Collections.emptyList();
     }
 
     private String resolverTokenEfectivo() {
