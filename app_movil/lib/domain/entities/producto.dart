@@ -4,6 +4,9 @@ class Producto {
   final String descripcion;
   final double monto;
   final String servicio;
+  final int? idCatTipoServicio;
+  final int? tipoFront;
+  final String? tipoReferencia;
 
   const Producto({
     required this.idProducto,
@@ -11,5 +14,8 @@ class Producto {
     required this.descripcion,
     required this.monto,
     required this.servicio,
+    this.idCatTipoServicio,
+    this.tipoFront,
+    this.tipoReferencia,
   });
 }

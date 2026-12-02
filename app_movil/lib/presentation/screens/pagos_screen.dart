@@ -12,13 +12,30 @@ import '../widgets/confirmation_dialog.dart';
 import '../widgets/custom_button.dart';
 import '../widgets/custom_text_field.dart';
 
-/// Permite exclusivamente números del 0 al 9, sin letras, espacios en blanco ni caracteres especiales,
-/// validando en tiempo real y notificando si el usuario intenta introducir caracteres no permitidos.
-class _SoloDigitosReferenciaFormatter extends TextInputFormatter {
+/// Regla dinámica de validación para el campo Referencia / Contrato según el servicio seleccionado en el catálogo real.
+class _ReglaReferenciaServicio {
+  final bool permiteLetras;
+  final String hint;
+  final String avisoCaracterInvalido;
+  final String? Function(String valor) validarFormato;
+
+  const _ReglaReferenciaServicio({
+    required this.permiteLetras,
+    required this.hint,
+    required this.avisoCaracterInvalido,
+    required this.validarFormato,
+  });
+}
+
+/// Filtra caracteres no permitidos según el formato oficial del servicio activo
+/// sin agregar espacios ni modificar automáticamente la referencia válida capturada.
+class _FiltroReferenciaPorServicioFormatter extends TextInputFormatter {
+  final bool Function() permiteLetrasGetter;
   final VoidCallback onCaracterNoPermitido;
   final VoidCallback onCaracterValido;
 
-  _SoloDigitosReferenciaFormatter({
+  _FiltroReferenciaPorServicioFormatter({
+    required this.permiteLetrasGetter,
     required this.onCaracterNoPermitido,
     required this.onCaracterValido,
   });
@@ -28,10 +45,21 @@ class _SoloDigitosReferenciaFormatter extends TextInputFormatter {
     TextEditingValue oldValue,
     TextEditingValue newValue,
   ) {
-    final raw = newValue.text;
-    final tieneInvalidos = RegExp(r'[^0-9]').hasMatch(raw);
+    // Si únicamente se borró texto (ej. Backspace), permitir sin alterar el resto
+    if (newValue.text.length < oldValue.text.length) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        onCaracterValido();
+      });
+      return newValue;
+    }
 
-    if (!tieneInvalidos) {
+    final permiteLetras = permiteLetrasGetter();
+    final regInvalido = permiteLetras ? RegExp(r'[^A-Za-z0-9]') : RegExp(r'[^0-9]');
+    final raw = newValue.text;
+    final conteoInvalidosPrevio = regInvalido.allMatches(oldValue.text).length;
+    final conteoInvalidosNuevo = regInvalido.allMatches(raw).length;
+
+    if (conteoInvalidosNuevo <= conteoInvalidosPrevio) {
       if (raw != oldValue.text) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           onCaracterValido();
@@ -44,26 +72,8 @@ class _SoloDigitosReferenciaFormatter extends TextInputFormatter {
       onCaracterNoPermitido();
     });
 
-    final cursor = newValue.selection.end.clamp(0, raw.length);
-    final buffer = StringBuffer();
-    int nuevoCursor = 0;
-    final regPermitido = RegExp(r'[0-9]');
-
-    for (int i = 0; i < raw.length; i++) {
-      final ch = raw[i];
-      if (regPermitido.hasMatch(ch)) {
-        buffer.write(ch);
-        if (i < cursor) nuevoCursor++;
-      }
-    }
-
-    final limpio = buffer.toString();
-    return TextEditingValue(
-      text: limpio,
-      selection: TextSelection.collapsed(
-        offset: nuevoCursor.clamp(0, limpio.length),
-      ),
-    );
+    // Conservar intacta la referencia previamente introducida sin modificarla automáticamente
+    return oldValue;
   }
 }
 
@@ -76,6 +86,7 @@ class PagosScreen extends StatefulWidget {
 
 class _PagosScreenState extends State<PagosScreen> {
   final _referenciaController = TextEditingController();
+  final _referenciaFieldKey = GlobalKey<FormFieldState<String>>();
   final _telefonoController = TextEditingController(text: '5512345678');
   final _montoController = TextEditingController();
   final _formKey = GlobalKey<FormState>();
@@ -96,14 +107,237 @@ class _PagosScreenState extends State<PagosScreen> {
     });
   }
 
+  _ReglaReferenciaServicio _obtenerReglaReferenciaActual([Producto? producto]) {
+    final prod = producto ?? _productoSeleccionado;
+    if (prod == null) {
+      return _ReglaReferenciaServicio(
+        permiteLetras: false,
+        hint: 'Seleccione un servicio para validar su referencia o contrato',
+        avisoCaracterInvalido:
+            'Carácter no permitido: no se aceptan espacios ni caracteres especiales.',
+        validarFormato: (val) {
+          if (!RegExp(r'^[0-9]+$').hasMatch(val)) {
+            return 'Seleccione primero el servicio e ingrese una referencia válida sin espacios ni símbolos';
+          }
+          return null;
+        },
+      );
+    }
+
+    final servUpper = prod.servicio.toUpperCase();
+    final descUpper = prod.descripcion.toUpperCase();
+    final fullUpper = '$servUpper $descUpper';
+    final cat = prod.idCatTipoServicio;
+    final tipoRef = (prod.tipoReferencia ?? '').trim().toLowerCase();
+
+    // 1. PAGO DE LUZ (CFE en cat_productos: idServicio = 166, tipoReferencia = 'bc' en pago y 'b' en consulta)
+    final esLuz = prod.idServicio == 166 ||
+        servUpper == 'CFE' ||
+        servUpper.contains('CFE ') ||
+        fullUpper.contains('COMISION FEDERAL DE ELECTRICIDAD');
+    if (esLuz) {
+      final permiteCodigoBarras30 = tipoRef.contains('c');
+      return _ReglaReferenciaServicio(
+        permiteLetras: false,
+        hint: permiteCodigoBarras30
+            ? 'CFE: 12 dígitos (No. Servicio) o 30 dígitos (código de barras)'
+            : 'CFE: 12 dígitos del Número de Servicio (RPU)',
+        avisoCaracterInvalido:
+            'Carácter no permitido en CFE: solo se aceptan números del 0 al 9, sin letras ni espacios.',
+        validarFormato: (val) {
+          if (!RegExp(r'^[0-9]+$').hasMatch(val)) {
+            return 'La referencia CFE solo acepta números del 0 al 9 (sin letras, espacios ni símbolos)';
+          }
+          if (permiteCodigoBarras30) {
+            if (val.length != 12 && val.length != 30) {
+              return 'Referencia CFE inválida: debe tener 12 dígitos (No. de Servicio) o 30 dígitos (código de barras)';
+            }
+          } else {
+            if (val.length != 12) {
+              return 'Referencia CFE inválida: para este movimiento ingrese exactamente los 12 dígitos del No. de Servicio';
+            }
+          }
+          return null;
+        },
+      );
+    }
+
+    // 2. PAGO DE AGUA (cat_productos: idCatTipoServicio == 15, 50 productos de organismos operadores)
+    final esAgua = cat == 15 ||
+        const [
+          'AGUA', 'SACMEX', 'SEGIAGUA', 'AGUAKAN', 'CESPT', 'CESPM', 'CESPE',
+          'SADM', 'SIAPA', 'JMAS', 'SIMAS', 'SIMAPAG', 'COMAPA', 'INTERAPAS',
+          'JAPAMI', 'JAPAY', 'CEA ', 'CMAPAS', 'CMAS', 'CAPAMA', 'CAPA ',
+          'CAPASMIH', 'CAPDAM', 'JUMAPA', 'JUMAPAM', 'MIAA', 'OOAPAS',
+          'OPDAPAS', 'SEAPAL', 'SOAPAP', 'CIAPACOV', 'DRENAJE'
+        ].any((k) => fullUpper.contains(k));
+    if (esAgua) {
+      // 2a. SEGIAGUA / SACMEX (CDMX, idServicio = 97, tipoReferencia = 'bc'):
+      // Cuenta de 16 dígitos numéricos o Línea de Captura oficial CDMX de 20 caracteres alfanuméricos (o código de barras hasta 32)
+      if (prod.idServicio == 97 || servUpper.contains('SEGIAGUA') || servUpper.contains('SACMEX')) {
+        return _ReglaReferenciaServicio(
+          permiteLetras: true,
+          hint: 'SEGIAGUA CDMX: 16 dígitos de cuenta o 20 caracteres de línea de captura',
+          avisoCaracterInvalido:
+              'Carácter no permitido en SEGIAGUA: solo letras (A-Z) y números (0-9), sin espacios ni guiones.',
+          validarFormato: (val) {
+            if (!RegExp(r'^[A-Za-z0-9]+$').hasMatch(val)) {
+              return 'SEGIAGUA solo permite letras y números, sin espacios ni caracteres especiales';
+            }
+            final esCuenta16 = RegExp(r'^[0-9]{16}$').hasMatch(val);
+            final esLineaCaptura = val.length == 20 || (val.length >= 20 && val.length <= 32);
+            if (!esCuenta16 && !esLineaCaptura) {
+              return 'Referencia SEGIAGUA inválida: ingrese 16 dígitos de cuenta o la línea de captura de 20 caracteres';
+            }
+            return null;
+          },
+        );
+      }
+
+      // 2b. SIAPA Guadalajara (idServicio = 77, tipoReferencia = 'b'): Cuenta Contrato (8 dígitos) o Clave SIAPA (12 dígitos)
+      if (prod.idServicio == 77 || servUpper.contains('SIAPA (GUADALAJARA)')) {
+        return _ReglaReferenciaServicio(
+          permiteLetras: false,
+          hint: 'SIAPA Guadalajara: 8 dígitos (Cuenta Contrato) o 12 dígitos (Clave SIAPA)',
+          avisoCaracterInvalido:
+              'Carácter no permitido en SIAPA: ingrese únicamente números del 0 al 9, sin guiones ni espacios.',
+          validarFormato: (val) {
+            if (!RegExp(r'^[0-9]+$').hasMatch(val)) {
+              return 'El contrato SIAPA solo acepta números del 0 al 9 (sin letras, guiones ni espacios)';
+            }
+            if (val.length != 8 && val.length != 12) {
+              return 'Referencia SIAPA inválida: debe contener 8 dígitos (Cuenta Contrato) o 12 dígitos (Clave SIAPA)';
+            }
+            return null;
+          },
+        );
+      }
+
+      // 2c. Organismos de agua con tipoReferencia == 'c' en catálogo (código de barras / línea de captura numérica de recibo)
+      if (tipoRef == 'c') {
+        return _ReglaReferenciaServicio(
+          permiteLetras: false,
+          hint: '${prod.servicio}: referencia o código de barras del recibo (12 a 36 dígitos)',
+          avisoCaracterInvalido:
+              'Carácter no permitido en ${prod.servicio}: solo se aceptan números del 0 al 9, sin espacios.',
+          validarFormato: (val) {
+            if (!RegExp(r'^[0-9]+$').hasMatch(val)) {
+              return 'La referencia de ${prod.servicio} solo acepta números del 0 al 9 (sin letras ni espacios)';
+            }
+            if (val.length < 12 || val.length > 36) {
+              return 'Referencia de ${prod.servicio} inválida: ingrese de 12 a 36 dígitos del código de barras o recibo';
+            }
+            return null;
+          },
+        );
+      }
+
+      // 2d. Organismos de agua con tipoReferencia == 'bc' en catálogo (CESPM, COMAPA CV, COMAPA ZC: contrato o código de barras)
+      if (tipoRef == 'bc') {
+        return _ReglaReferenciaServicio(
+          permiteLetras: true,
+          hint: '${prod.servicio}: número de contrato o código de barras (6 a 36 caracteres)',
+          avisoCaracterInvalido:
+              'Carácter no permitido en ${prod.servicio}: solo letras y números, sin espacios ni símbolos.',
+          validarFormato: (val) {
+            if (!RegExp(r'^[A-Za-z0-9]+$').hasMatch(val)) {
+              return 'La referencia de ${prod.servicio} solo acepta letras y números (sin espacios ni símbolos)';
+            }
+            if (val.length < 6 || val.length > 36) {
+              return 'Referencia de ${prod.servicio} inválida: debe contener entre 6 y 36 caracteres según su recibo';
+            }
+            return null;
+          },
+        );
+      }
+
+      // 2e. Organismos de agua con tipoReferencia == 'b' (y JMAS Chihuahua): número de contrato municipal (5 a 16 dígitos numéricos)
+      return _ReglaReferenciaServicio(
+        permiteLetras: false,
+        hint: '${prod.servicio}: número de contrato (5 a 16 dígitos)',
+        avisoCaracterInvalido:
+            'Carácter no permitido en ${prod.servicio}: el número de contrato solo acepta dígitos del 0 al 9.',
+        validarFormato: (val) {
+          if (!RegExp(r'^[0-9]+$').hasMatch(val)) {
+            return 'El número de contrato de ${prod.servicio} solo acepta dígitos del 0 al 9 (sin letras ni espacios)';
+          }
+          if (val.length < 5 || val.length > 16) {
+            return 'Contrato de ${prod.servicio} inválido: debe contener entre 5 y 16 dígitos numéricos';
+          }
+          return null;
+        },
+      );
+    }
+
+    // 3. PAGO DE LÍNEA TELEFÓNICA / TELEFONÍA MÓVIL Y FIJA (exactamente 10 dígitos numéricos)
+    final esTelefonia = prod.idServicio == 107 || // Telmex línea telefónica
+        (cat != null && const {2, 3, 4, 12, 13, 19}.contains(cat) && tipoRef != 'b') ||
+        (cat == 1 && !servUpper.contains('AFORE')) ||
+        const [
+          'TELMEX', 'TELCEL', 'MOVISTAR', 'AT-T', 'AT&T', 'UNEFON', 'BAIT',
+          'VIRGIN', 'TELMOVIL', 'TELEFONIA', 'FLASH MOBILE', 'FREEDOMPOP',
+          'DIRI', 'PILLOFON', 'MIMOVIL', 'LIKEPHONE'
+        ].any((k) => servUpper.contains(k));
+    if (esTelefonia || tipoRef == 'a') {
+      final etiquetaTipo = esTelefonia ? 'línea telefónica (${prod.servicio})' : prod.servicio;
+      return _ReglaReferenciaServicio(
+        permiteLetras: false,
+        hint: 'Número de 10 dígitos numéricos (0-9)',
+        avisoCaracterInvalido:
+            'Carácter no permitido: para $etiquetaTipo solo se aceptan números del 0 al 9, sin letras, espacios ni símbolos.',
+        validarFormato: (val) {
+          if (!RegExp(r'^[0-9]+$').hasMatch(val)) {
+            return 'Para $etiquetaTipo solo se permiten números del 0 al 9 (sin letras, espacios ni símbolos)';
+          }
+          if (val.length != 10) {
+            return 'Para $etiquetaTipo la referencia debe contener exactamente 10 dígitos (actual: ${val.length})';
+          }
+          return null;
+        },
+      );
+    }
+
+    // 4. OTROS SERVICIOS DEL CATÁLOGO SEGÚN SU tipoReferencia OFICIAL ('b', 'c', 'bc')
+    if (tipoRef == 'bc' || tipoRef == 'c') {
+      return _ReglaReferenciaServicio(
+        permiteLetras: true,
+        hint: 'Referencia o código de barras de ${prod.servicio} (6 a 36 caracteres)',
+        avisoCaracterInvalido:
+            'Carácter no permitido: solo se aceptan letras y números, sin espacios ni símbolos.',
+        validarFormato: (val) {
+          if (!RegExp(r'^[A-Za-z0-9]+$').hasMatch(val)) {
+            return 'La referencia de ${prod.servicio} solo acepta letras y números (sin espacios ni símbolos)';
+          }
+          if (val.length < 6 || val.length > 36) {
+            return 'Referencia de ${prod.servicio} inválida: debe tener entre 6 y 36 caracteres';
+          }
+          return null;
+        },
+      );
+    }
+
+    return _ReglaReferenciaServicio(
+      permiteLetras: false,
+      hint: 'Número de referencia o contrato de ${prod.servicio} (solo números)',
+      avisoCaracterInvalido:
+          'Carácter no permitido: solo se aceptan números del 0 al 9, sin espacios ni símbolos.',
+      validarFormato: (val) {
+        if (!RegExp(r'^[0-9]+$').hasMatch(val)) {
+          return 'La referencia de ${prod.servicio} solo acepta números del 0 al 9 (sin espacios ni símbolos)';
+        }
+        if (val.length < 4 || val.length > 30) {
+          return 'Referencia de ${prod.servicio} inválida: longitud fuera del rango permitido (4 a 30 dígitos)';
+        }
+        return null;
+      },
+    );
+  }
+
   String? _validarReferencia(String? val) {
     if (val == null || val.isEmpty) {
-      return 'La referencia de contrato es obligatoria';
+      return 'La referencia o contrato es obligatoria';
     }
-    if (!RegExp(r'^[0-9]+$').hasMatch(val)) {
-      return 'Solo se permiten números del 0 al 9 (sin letras, espacios ni caracteres especiales)';
-    }
-    return null;
+    return _obtenerReglaReferenciaActual().validarFormato(val);
   }
 
   /// Genera un UPE de exactamente 10 caracteres (A-Z y 0-9) que SIEMPRE combina
@@ -462,6 +696,7 @@ class _PagosScreenState extends State<PagosScreen> {
                                           setState(() {
                                             _productoSeleccionado = item;
                                             _errorProductoSeleccion = null;
+                                            _avisoReferenciaNoPermitida = null;
                                             if (item.monto > 0) {
                                               _montoController.text = item.monto.toStringAsFixed(2);
                                             } else {
@@ -469,6 +704,14 @@ class _PagosScreenState extends State<PagosScreen> {
                                             }
                                           });
                                           Navigator.of(context).pop();
+                                          // Reevaluar automáticamente la referencia conservando intacto el valor escrito
+                                          if (_referenciaController.text.isNotEmpty) {
+                                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                                              if (mounted) {
+                                                _referenciaFieldKey.currentState?.validate();
+                                              }
+                                            });
+                                          }
                                         },
                                       );
                                     },
@@ -504,10 +747,12 @@ class _PagosScreenState extends State<PagosScreen> {
     if (!_formKey.currentState!.validate()) return;
 
     final refActual = _referenciaController.text;
-    if (refActual.isEmpty || !RegExp(r'^[0-9]+$').hasMatch(refActual)) {
+    final errorRef = _validarReferencia(refActual);
+    if (errorRef != null) {
+      _referenciaFieldKey.currentState?.validate();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Debe ingresar una referencia de contrato válida (solo números del 0 al 9, sin espacios ni símbolos).'),
+        SnackBar(
+          content: Text(errorRef),
           backgroundColor: AppTheme.errorColor,
         ),
       );
@@ -810,33 +1055,53 @@ class _PagosScreenState extends State<PagosScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  CustomTextField(
-                                    controller: _referenciaController,
-                                    label: 'Referencia / Contrato',
-                                    hint: 'Número de servicio o contrato (solo números 0-9)',
-                                    prefixIcon: Icons.tag,
-                                    keyboardType: TextInputType.number,
-                                    autovalidateMode: AutovalidateMode.onUserInteraction,
-                                    inputFormatters: [
-                                      _SoloDigitosReferenciaFormatter(
-                                        onCaracterNoPermitido: () {
-                                          if (mounted && _avisoReferenciaNoPermitida == null) {
-                                            setState(() {
-                                              _avisoReferenciaNoPermitida =
-                                                  'Carácter no permitido: solo se aceptan números del 0 al 9 (sin letras, espacios ni caracteres especiales).';
-                                            });
-                                          }
+                                  Builder(
+                                    builder: (context) {
+                                      final reglaRef = _obtenerReglaReferenciaActual();
+                                      return TextFormField(
+                                        key: _referenciaFieldKey,
+                                        controller: _referenciaController,
+                                        keyboardType: reglaRef.permiteLetras
+                                            ? TextInputType.visiblePassword
+                                            : TextInputType.number,
+                                        textCapitalization: reglaRef.permiteLetras
+                                            ? TextCapitalization.characters
+                                            : TextCapitalization.none,
+                                        autovalidateMode: AutovalidateMode.onUserInteraction,
+                                        inputFormatters: [
+                                          _FiltroReferenciaPorServicioFormatter(
+                                            permiteLetrasGetter: () =>
+                                                _obtenerReglaReferenciaActual().permiteLetras,
+                                            onCaracterNoPermitido: () {
+                                              final msg = _obtenerReglaReferenciaActual()
+                                                  .avisoCaracterInvalido;
+                                              if (mounted && _avisoReferenciaNoPermitida != msg) {
+                                                setState(() {
+                                                  _avisoReferenciaNoPermitida = msg;
+                                                });
+                                              }
+                                            },
+                                            onCaracterValido: () {
+                                              if (mounted && _avisoReferenciaNoPermitida != null) {
+                                                setState(() {
+                                                  _avisoReferenciaNoPermitida = null;
+                                                });
+                                              }
+                                            },
+                                          ),
+                                        ],
+                                        onChanged: (_) {
+                                          _referenciaFieldKey.currentState?.validate();
                                         },
-                                        onCaracterValido: () {
-                                          if (mounted && _avisoReferenciaNoPermitida != null) {
-                                            setState(() {
-                                              _avisoReferenciaNoPermitida = null;
-                                            });
-                                          }
-                                        },
-                                      ),
-                                    ],
-                                    validator: _validarReferencia,
+                                        validator: _validarReferencia,
+                                        decoration: InputDecoration(
+                                          labelText: 'Referencia / Contrato',
+                                          hintText: reglaRef.hint,
+                                          errorMaxLines: 3,
+                                          prefixIcon: const Icon(Icons.tag, size: 22),
+                                        ),
+                                      );
+                                    },
                                   ),
                                   if (_avisoReferenciaNoPermitida != null)
                                     Padding(
