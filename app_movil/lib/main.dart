@@ -21,7 +21,10 @@ void main() {
   WidgetsFlutterBinding.ensureInitialized();
 
   if (kIsWeb) {
-    ApiConstants.activeBaseUrl = ApiConstants.baseUrlWeb;
+    final host = Uri.base.host.toLowerCase();
+    final esLocal = host == 'localhost' || host == '127.0.0.1';
+    ApiConstants.activeBaseUrl =
+        esLocal ? ApiConstants.baseUrlWeb : ApiConstants.baseUrlRender;
   }
 
   final storageService = SecureStorageService();
